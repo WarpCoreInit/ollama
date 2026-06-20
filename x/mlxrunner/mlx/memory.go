@@ -87,3 +87,35 @@ type (
 func ClearCache() {
 	C.mlx_clear_cache()
 }
+
+// SetMemoryLimit sets the overall memory limit in bytes.
+// Returns the previous memory limit.
+func SetMemoryLimit(limit uint64) uint64 {
+	var prev C.size_t
+	C.mlx_set_memory_limit(&prev, C.size_t(limit))
+	return uint64(prev)
+}
+
+// SetCacheLimit sets the free cache limit in bytes.
+// Returns the previous cache limit.
+func SetCacheLimit(limit uint64) uint64 {
+	var prev C.size_t
+	C.mlx_set_cache_limit(&prev, C.size_t(limit))
+	return uint64(prev)
+}
+
+// SetWiredLimit sets the wired memory limit in bytes.
+// Returns the previous wired limit.
+func SetWiredLimit(limit uint64) uint64 {
+	var prev C.size_t
+	C.mlx_set_wired_limit(&prev, C.size_t(limit))
+	return uint64(prev)
+}
+
+// GetMemoryLimit returns the current memory limit in bytes.
+func GetMemoryLimit() uint64 {
+	var limit C.size_t
+	C.mlx_get_memory_limit(&limit)
+	return uint64(limit)
+}
+

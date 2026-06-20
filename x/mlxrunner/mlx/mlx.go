@@ -34,14 +34,73 @@ package mlx
 //     return _mlx_last_error_flag ? _mlx_last_error_msg : "";
 // }
 import "C"
-
-import "runtime"
+import (
+	"log/slog"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+)
 
 func init() {
 	// Replace the default exit(-1) error handler with one that captures
 	// the error message so we can surface it in Go.
 	C.mlx_install_capture_handler()
+
+	if limitStr := os.Getenv("OLLAMA_MLX_MEMORY_LIMIT"); limitStr != "" {
+		if limit, ok := parseSize(limitStr); ok {
+			prev := SetMemoryLimit(limit)
+			slog.Info("mlx: set memory limit", "limit", PrettyBytes(int(limit)), "previous", PrettyBytes(int(prev)))
+		} else {
+			slog.Warn("mlx: invalid OLLAMA_MLX_MEMORY_LIMIT value", "value", limitStr)
+		}
+	}
+
+	if limitStr := os.Getenv("OLLAMA_MLX_CACHE_LIMIT"); limitStr != "" {
+		if limit, ok := parseSize(limitStr); ok {
+			prev := SetCacheLimit(limit)
+			slog.Info("mlx: set cache limit", "limit", PrettyBytes(int(limit)), "previous", PrettyBytes(int(prev)))
+		} else {
+			slog.Warn("mlx: invalid OLLAMA_MLX_CACHE_LIMIT value", "value", limitStr)
+		}
+	}
+
+	if limitStr := os.Getenv("OLLAMA_MLX_WIRED_LIMIT"); limitStr != "" {
+		if limit, ok := parseSize(limitStr); ok {
+			prev := SetWiredLimit(limit)
+			slog.Info("mlx: set wired memory limit", "limit", PrettyBytes(int(limit)), "previous", PrettyBytes(int(prev)))
+		} else {
+			slog.Warn("mlx: invalid OLLAMA_MLX_WIRED_LIMIT value", "value", limitStr)
+		}
+	}
 }
+
+func parseSize(s string) (uint64, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	multiplier := uint64(1)
+	suffix := s[len(s)-1]
+	valStr := s
+	switch suffix {
+	case 'G', 'g':
+		multiplier = 1024 * 1024 * 1024
+		valStr = s[:len(s)-1]
+	case 'M', 'm':
+		multiplier = 1024 * 1024
+		valStr = s[:len(s)-1]
+	case 'K', 'k':
+		multiplier = 1024
+		valStr = s[:len(s)-1]
+	}
+	val, err := strconv.ParseUint(strings.TrimSpace(valStr), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return val * multiplier, true
+}
+
 
 // Version returns the MLX core library version string.
 func Version() string {

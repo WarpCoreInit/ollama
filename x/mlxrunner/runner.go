@@ -6,12 +6,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/x/internal/mlxthread"
+	"github.com/ollama/ollama/x/mlxrunner/batch"
+	"github.com/ollama/ollama/x/mlxrunner/cache"
 	"github.com/ollama/ollama/x/mlxrunner/mlx"
 	"github.com/ollama/ollama/x/mlxrunner/model"
 	"github.com/ollama/ollama/x/mlxrunner/model/base"
@@ -103,6 +106,43 @@ func (r *Runner) Load(modelName string) error {
 	r.Sampler = sample.New(r.contextLength)
 
 	mlx.EnableCompile()
+
+	// Warm up graph compilation for common sequence lengths (e.g. 1, 8, 32, 64)
+	if os.Getenv("OLLAMA_MLX_DISABLE_WARMUP") == "" {
+		slog.Info("mlx: warming up compiled graphs")
+		warmupLengths := []int{1, 8, 32, 64}
+		for _, length := range warmupLengths {
+			// Create dummy input tokens
+			tokens := make([]int32, length) // zeros
+			inputArray := mlx.FromValues(tokens, 1, length)
+
+			// Initialize new caches so they are empty/clean
+			var tempCaches []cache.Cache
+			if cacheFactory, ok := m.(interface{ NewCaches() []cache.Cache }); ok {
+				tempCaches = cacheFactory.NewCaches()
+			} else {
+				tempCaches = make([]cache.Cache, m.NumLayers())
+				for i := range tempCaches {
+					tempCaches[i] = cache.NewKVCache()
+				}
+			}
+
+			b := &batch.Batch{
+				InputIDs:     inputArray,
+				SeqOffsets:   []int32{0},
+				SeqQueryLens: []int32{int32(length)},
+			}
+
+			// Execute a forward pass
+			out := m.Forward(b, tempCaches)
+			mlx.Eval(out)
+			mlx.Sweep()
+
+			slog.Debug("mlx: warmed up length", "length", length)
+		}
+		slog.Info("mlx: warmup complete")
+	}
+
 	return nil
 }
 

@@ -116,8 +116,9 @@ func TestGemma4QuantizationType(t *testing.T) {
 		{"router proj nvfp4", transform26B, "model.layers.0.router.proj.weight", aligned, "nvfp4", ""},
 		{"router proj mxfp4", transform26B, "model.layers.0.router.proj.weight", aligned, "mxfp4", ""},
 
-		// === k_proj: promoted only for 8-expert models ===
-		{"k_proj 128 experts int4", transform26B, "model.layers.0.self_attn.k_proj.weight", aligned, "int4", "int4"},
+		// === k_proj: promoted using layer-position heuristic for all, or always for 8-expert models ===
+		{"k_proj 128 experts int4 promoted layer", transform26B, "model.layers.0.self_attn.k_proj.weight", aligned, "int4", "int8"},
+		{"k_proj 128 experts int4 non-promoted layer", transform26B, "model.layers.4.self_attn.k_proj.weight", aligned, "int4", "int4"},
 		{"k_proj 8 experts int4", transform8E, "model.layers.0.self_attn.k_proj.weight", aligned, "int4", "int8"},
 		{"k_proj 8 experts nvfp4", transform8E, "model.layers.0.self_attn.k_proj.weight", aligned, "nvfp4", "mxfp8"},
 		{"k_proj 8 experts mxfp4", transform8E, "model.layers.0.self_attn.k_proj.weight", aligned, "mxfp4", "mxfp8"},
@@ -130,6 +131,13 @@ func TestGemma4QuantizationType(t *testing.T) {
 
 		// === Non-quantizable tensors: always bf16 ===
 		{"embed_tokens per_layer skip", transform26B, "model.embed_tokens_per_layer.weight", aligned, "int4", ""},
+		{"per_layer_model_projection skip", transform26B, "model.per_layer_model_projection.weight", aligned, "int4", ""},
+		{"per_layer_projection_norm skip", transform26B, "model.per_layer_projection_norm.weight", aligned, "int4", ""},
+		{"per_layer_token_embd skip", transform26B, "model.per_layer_token_embd.weight", aligned, "int4", ""},
+		{"per_layer_model_proj skip", transform26B, "model.per_layer_model_proj.weight", aligned, "int4", ""},
+		{"per_layer_proj_norm skip", transform26B, "model.per_layer_proj_norm.weight", aligned, "int4", ""},
+		{"per_layer_input_gate skip", transform26B, "model.layers.0.per_layer_input_gate.weight", aligned, "int4", ""},
+		{"per_layer_projection skip", transform26B, "model.layers.0.per_layer_projection.weight", aligned, "int4", ""},
 		{"norm", transform26B, "model.layers.0.input_layernorm.weight", []int32{2816}, "int4", ""},
 		{"router scale", transform26B, "model.layers.0.router.scale", []int32{2816}, "int4", ""},
 

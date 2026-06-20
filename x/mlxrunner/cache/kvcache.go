@@ -73,7 +73,18 @@ func (c *KVCache) appendKV(keys, values *mlx.Array) (*mlx.Array, *mlx.Array) {
 
 	// Grow buffer if needed
 	if c.keys == nil || (prev+L) > c.keys.Dim(2) {
-		steps := (c.step + L - 1) / c.step
+		currentCap := 0
+		if c.keys != nil {
+			currentCap = c.keys.Dim(2)
+		}
+		growSize := currentCap * 2
+		if growSize < c.step {
+			growSize = c.step
+		}
+		if growSize < L {
+			growSize = L
+		}
+		steps := (growSize + c.step - 1) / c.step
 		newKeys := mlx.Zeros(keys.DType(), B, H, steps*c.step, Dk)
 		newValues := mlx.Zeros(values.DType(), B, H, steps*c.step, Dv)
 

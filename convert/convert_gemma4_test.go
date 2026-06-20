@@ -1,6 +1,9 @@
 package convert
 
 import (
+	"bytes"
+	"encoding/binary"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -314,5 +317,82 @@ func TestGemma4AudioReplacements(t *testing.T) {
 				t.Errorf("Replace(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestGemma4MoEExpertInterleave(t *testing.T) {
+	p := gemma4Model{}
+	replacer := strings.NewReplacer(p.Replacements()...)
+
+	gateName := replacer.Replace("model.language_model.layers.0.moe.gate_proj")
+	upName := replacer.Replace("model.language_model.layers.0.moe.up_proj")
+
+	gateData := []float32{
+		// Expert 0
+		1, 2, 3, 4, 5, 6,
+		// Expert 1
+		7, 8, 9, 10, 11, 12,
+	}
+	upData := []float32{
+		// Expert 0
+		13, 14, 15, 16, 17, 18,
+		// Expert 1
+		19, 20, 21, 22, 23, 24,
+	}
+
+	gateTensor := &fakeTensor{
+		name:  gateName,
+		shape: []uint64{2, 3, 2},
+		data:  gateData,
+		kind:  tensorKindFP32,
+	}
+
+	upTensor := &fakeTensor{
+		name:  upName,
+		shape: []uint64{2, 3, 2},
+		data:  upData,
+		kind:  tensorKindFP32,
+	}
+
+	tensors := []Tensor{gateTensor, upTensor}
+	out := p.Tensors(tensors)
+
+	// We expect 1 output tensor because they should be fused into ffn_gate_up_exps.weight
+	if len(out) != 1 {
+		t.Fatalf("expected 1 output tensor, got %d", len(out))
+	}
+
+	fused := out[0]
+	if fused.Name != "blk.0.ffn_gate_up_exps.weight" {
+		t.Errorf("expected tensor name 'blk.0.ffn_gate_up_exps.weight', got '%s'", fused.Name)
+	}
+
+	expectedShape := []uint64{2, 6, 2}
+	if !slices.Equal(fused.Shape, expectedShape) {
+		t.Errorf("expected shape %v, got %v", expectedShape, fused.Shape)
+	}
+
+	// Read fused data using the writer
+	var buf bytes.Buffer
+	if _, err := fused.WriterTo.WriteTo(&buf); err != nil {
+		t.Fatalf("unexpected WriteTo error: %v", err)
+	}
+
+	gotData := make([]float32, len(buf.Bytes())/4)
+	if err := binary.Read(&buf, binary.LittleEndian, gotData); err != nil {
+		t.Fatalf("failed to read written binary data: %v", err)
+	}
+
+	expectedData := []float32{
+		// Expert 0 (gate, then up)
+		1, 2, 3, 4, 5, 6,
+		13, 14, 15, 16, 17, 18,
+		// Expert 1 (gate, then up)
+		7, 8, 9, 10, 11, 12,
+		19, 20, 21, 22, 23, 24,
+	}
+
+	if !slices.Equal(gotData, expectedData) {
+		t.Errorf("expected data %v, got %v", expectedData, gotData)
 	}
 }

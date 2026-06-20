@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
+	"log/slog"
 	"math"
 	"slices"
 	"strings"
 
+	"github.com/d4l3k/go-bfloat16"
 	"github.com/ollama/ollama/fs/ggml"
+	"github.com/x448/float16"
 )
 
 type gemma4Model struct {
@@ -207,6 +211,77 @@ func (p *gemma4Model) KV(t *Tokenizer) KV {
 }
 
 func (p *gemma4Model) Tensors(ts []Tensor) []*ggml.Tensor {
+	// Find and interleave split gate/up MoE expert tensors
+	gateTensors := make(map[string]Tensor)
+	upTensors := make(map[string]Tensor)
+	for _, t := range ts {
+		name := t.Name()
+		if strings.HasSuffix(name, "ffn_gate_exps.weight") {
+			prefix := strings.TrimSuffix(name, "ffn_gate_exps.weight")
+			gateTensors[prefix] = t
+		} else if strings.HasSuffix(name, "ffn_up_exps.weight") {
+			prefix := strings.TrimSuffix(name, "ffn_up_exps.weight")
+			upTensors[prefix] = t
+		}
+	}
+
+	fusedTensors := make(map[string]*ggml.Tensor)
+	for prefix, gateTensor := range gateTensors {
+		upTensor, ok := upTensors[prefix]
+		if !ok {
+			continue
+		}
+
+		slog.Info("gemma4: interleaving split MoE experts during GGUF conversion", "prefix", prefix)
+
+		gateData, err := tensorFloat32Data(gateTensor)
+		if err != nil {
+			slog.Error("gemma4: failed to read gate tensor data", "tensor", gateTensor.Name(), "error", err)
+			continue
+		}
+
+		upData, err := tensorFloat32Data(upTensor)
+		if err != nil {
+			slog.Error("gemma4: failed to read up tensor data", "tensor", upTensor.Name(), "error", err)
+			continue
+		}
+
+		gateShape := gateTensor.Shape()
+		if len(gateShape) != 3 {
+			slog.Error("gemma4: expected 3D expert tensor shape", "tensor", gateTensor.Name(), "shape", gateShape)
+			continue
+		}
+
+		nExpert := int(gateShape[0])
+		nFF := int(gateShape[1])
+		nEmbd := int(gateShape[2])
+		expertSize := nFF * nEmbd
+
+		fusedData := make([]float32, nExpert*nFF*2*nEmbd)
+		for e := 0; e < nExpert; e++ {
+			srcGateStart := e * expertSize
+			srcUpStart := e * expertSize
+			dstStart := e * expertSize * 2
+
+			copy(fusedData[dstStart : dstStart+expertSize], gateData[srcGateStart : srcGateStart+expertSize])
+			copy(fusedData[dstStart+expertSize : dstStart+expertSize*2], upData[srcUpStart : srcUpStart+expertSize])
+		}
+
+		fusedName := prefix + "ffn_gate_up_exps.weight"
+		fusedShape := []uint64{uint64(nExpert), uint64(nFF * 2), uint64(nEmbd)}
+
+		kind := gateTensor.Kind()
+		fusedTensors[prefix] = &ggml.Tensor{
+			Name:  fusedName,
+			Kind:  kind,
+			Shape: fusedShape,
+			WriterTo: float32Writer{
+				data: fusedData,
+				kind: kind,
+			},
+		}
+	}
+
 	// First pass: collect vision clamp scalar values into a packed tensor.
 	// Layout: per vision layer (0..N-1), 7 linears (q,k,v,out,gate,up,down) × 4 values (inMin,inMax,outMin,outMax).
 	// Then 4 values for the projector (mm.input_projection).
@@ -227,8 +302,28 @@ func (p *gemma4Model) Tensors(ts []Tensor) []*ggml.Tensor {
 	}
 
 	var out []*ggml.Tensor
+	addedFused := make(map[string]bool)
 	for _, t := range ts {
 		name := t.Name()
+
+		isGate := strings.HasSuffix(name, "ffn_gate_exps.weight")
+		isUp := strings.HasSuffix(name, "ffn_up_exps.weight")
+		if isGate || isUp {
+			prefix := ""
+			if isGate {
+				prefix = strings.TrimSuffix(name, "ffn_gate_exps.weight")
+			} else {
+				prefix = strings.TrimSuffix(name, "ffn_up_exps.weight")
+			}
+
+			if fused, ok := fusedTensors[prefix]; ok {
+				if !addedFused[prefix] {
+					out = append(out, fused)
+					addedFused[prefix] = true
+				}
+				continue
+			}
+		}
 
 		// Skip embedding_post_projection_norm — used as weightless RMS norm in inference
 		if strings.Contains(name, "embedding_post_projection_norm") {
@@ -570,5 +665,28 @@ func (p *gemma4Model) Replacements() []string {
 
 		// Layer scalar
 		"layer_scalar", "layer_output_scale.weight",
+	}
+}
+
+type float32Writer struct {
+	data []float32
+	kind uint32
+}
+
+func (w float32Writer) WriteTo(dst io.Writer) (int64, error) {
+	switch w.kind {
+	case tensorKindFP32:
+		return int64(len(w.data) * 4), binary.Write(dst, binary.LittleEndian, w.data)
+	case tensorKindFP16:
+		f16s := make([]uint16, len(w.data))
+		for i, x := range w.data {
+			f16s[i] = float16.Fromfloat32(x).Bits()
+		}
+		return int64(len(f16s) * 2), binary.Write(dst, binary.LittleEndian, f16s)
+	case tensorKindBF16:
+		u8s := bfloat16.EncodeFloat32(w.data)
+		return int64(len(u8s)), binary.Write(dst, binary.LittleEndian, u8s)
+	default:
+		return 0, fmt.Errorf("unknown storage type: %d", w.kind)
 	}
 }

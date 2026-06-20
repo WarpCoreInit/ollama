@@ -115,9 +115,19 @@ func (c *RotatingKVCache) update(keys, values *mlx.Array) (*mlx.Array, *mlx.Arra
 
 	// Grow buffer if not yet at max
 	if c.keys == nil || (prev >= c.keys.Dim(2) && c.keys.Dim(2) < c.maxSize) {
-		newSize := min(c.step, c.maxSize-prev)
-		newKeys := mlx.Zeros(keys.DType(), B, H, newSize, Dk)
-		newValues := mlx.Zeros(values.DType(), B, H, newSize, Dv)
+		currentCap := 0
+		if c.keys != nil {
+			currentCap = c.keys.Dim(2)
+		}
+		growSize := currentCap * 2
+		if growSize < c.step {
+			growSize = c.step
+		}
+		if growSize > c.maxSize-prev {
+			growSize = c.maxSize - prev
+		}
+		newKeys := mlx.Zeros(keys.DType(), B, H, growSize, Dk)
+		newValues := mlx.Zeros(values.DType(), B, H, growSize, Dv)
 		if c.keys != nil {
 			c.keys.Set(c.keys.Concatenate(2, newKeys))
 			c.values.Set(c.values.Concatenate(2, newValues))

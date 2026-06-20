@@ -100,6 +100,12 @@ func (t gemma4ImportTransform) quantizationType(name string, shape []int32, quan
 		return ""
 	}
 
+	// Per-Layer Embeddings (PLE) project input representations across layers.
+	// These are highly sensitive, so leave them in source precision.
+	if isGemma4PLETensor(name) {
+		return ""
+	}
+
 	// Mixed-precision quantization: sensitive tensors get higher precision.
 	//
 	// Value projections (v_proj) directly determine attention output quality.
@@ -149,8 +155,8 @@ func (t gemma4ImportTransform) quantizationType(name string, shape []int32, quan
 				shouldPromote = true
 			}
 
-			// Layer-position heuristic for v_proj and down_proj.
-			if isSensitive && layerIdx >= 0 && useMoreBits(layerIdx, t.numLayers) {
+			// Layer-position heuristic for v_proj, k_proj, and down_proj.
+			if (isSensitive || isSensitiveK) && layerIdx >= 0 && useMoreBits(layerIdx, t.numLayers) {
 				shouldPromote = true
 			}
 
@@ -179,6 +185,12 @@ func isEmbedTokensWeight(name string) bool {
 
 func isGemma4RouterProjection(name string) bool {
 	return strings.HasSuffix(name, ".router.proj.weight") &&
+		!strings.Contains(name, "audio_tower") &&
+		!strings.Contains(name, "vision_tower")
+}
+
+func isGemma4PLETensor(name string) bool {
+	return strings.Contains(name, "per_layer") &&
 		!strings.Contains(name, "audio_tower") &&
 		!strings.Contains(name, "vision_tower")
 }
